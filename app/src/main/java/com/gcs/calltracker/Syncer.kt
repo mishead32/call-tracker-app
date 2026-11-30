@@ -20,8 +20,9 @@ import java.util.Locale
 object Syncer {
 
     private const val HOUR = 3600_000L
-    const val VERSION = "1.4"
+    const val VERSION = "1.5"
 
+    @Synchronized
     fun run(ctx: Context): String {
         val p = ctx.getSharedPreferences("ct", Context.MODE_PRIVATE)
         val url = p.getString("url", "")?.trim().orEmpty()
@@ -76,7 +77,7 @@ object Syncer {
             for (j in i until end) chunk.put(calls.get(j))
             val body = JSONObject()
                 .put("action", "sync").put("token", token).put("calls", chunk)
-                .put("perm", perm).put("ver", VERSION).put("waAccess", waOn)
+                .put("perm", perm).put("ver", VERSION).put("waAccess", waOn).put("recOn", Recorder.isOn(ctx))
                 .put("wa", if (i == 0) waEvents else JSONArray()).toString()
             val reply = post(url, body) ?: return finish(p, "Could not reach the Sheet. Check internet. Will retry.")
             if (!reply.contains("\"ok\":true")) return finish(p, "Sheet said: ${reply.take(120)}")
@@ -85,13 +86,15 @@ object Syncer {
         } while (i < total)
 
         WaQueue.drop(ctx, waEvents.length())
+        val recSent = try { Recorder.uploadNew(ctx, url, token) } catch (e: Exception) { 0 }
+        val recNote = if (recSent > 0) " Recordings uploaded: $recSent." else ""
         if (perm && newest > 0) p.edit().putLong("last", newest).apply()
         return finish(
             p,
             when {
                 !perm -> "Call log permission is OFF. Please allow it."
-                total == 0 -> "Connected. No new calls." + (if (waEvents.length() > 0) " WhatsApp events sent: ${waEvents.length()}." else "")
-                else -> "Sent $total calls ($added new)." + (if (waEvents.length() > 0) " WhatsApp events sent: ${waEvents.length()}." else "")
+                total == 0 -> "Connected. No new calls." + (if (waEvents.length() > 0) " WhatsApp events sent: ${waEvents.length()}." else "") + recNote
+                else -> "Sent $total calls ($added new)." + (if (waEvents.length() > 0) " WhatsApp events sent: ${waEvents.length()}." else "") + recNote
             }
         )
     }

@@ -162,8 +162,10 @@ function genTestCalls(key) {
 // ---------- GOOGLE SHEET PART ----------
 var HEAD_LOG = ['Caller', 'Date', 'Start time', 'Number', 'Direction', 'Duration (sec)', 'Key', 'StartMs'];
 var HEAD_CALLERS = ['Caller', 'Phone number', 'Company / Vertical', 'Token (secret)',
-  'Shift start', 'Shift end', 'Total break (hh:mm)', 'WhatsApp tracking (auto)', 'Status (Active / Inactive)', '(not used)',
+  'Shift start', 'Shift end', 'Total break (hh:mm)', 'WhatsApp tracking (auto)', 'Status (Active / Inactive)', 'Call recording (auto)',
   'App status', 'Last seen', 'LastSeenMs (auto)', 'Call log permission (auto)', 'App version (auto)'];
+var HEAD_REC = ['Caller', 'Date', 'Call start', 'Number', 'Direction', 'Call duration (sec)', 'Recording (click to listen)',
+  'File name', 'Matched to a call?', 'Key', 'StartMs'];
 var HEAD_WA = ['Caller', 'Date', 'Time', 'Type', 'Voice / Video', 'Duration (sec)', 'Count', 'Key', 'StartMs'];
 var HEAD_WA_DAY = ['Date', 'Caller', 'WhatsApp calls made', 'WhatsApp calls received', 'WhatsApp missed calls',
   'WhatsApp talk time (approx.)', 'WhatsApp messages received (approx.)'];
@@ -253,7 +255,7 @@ function updateCallersTab() {
     'Total break per day (lunch + tea together), e.g. 01:00 = 1 hour, 00:45 = 45 minutes. Type - if none.']]);
   c.setColumnWidths(5, 3, 85);
   c.getRange(2, 5, 200, 3).setHorizontalAlignment('center');
-  c.hideColumns(10, 1);
+  c.showColumns(10, 1); c.setColumnWidths(10, 1, 130); c.getRange(2, 10, 200, 1).setHorizontalAlignment('center');
   c.setColumnWidths(8, 1, 110); c.getRange(2, 8, 200, 1).setHorizontalAlignment('center');
   c.setColumnWidths(11, 1, 230); c.setColumnWidths(12, 1, 140);
   c.hideColumns(13);
@@ -285,6 +287,7 @@ function doPost(e) {
     var body = JSON.parse(e.postData.contents);
     var action = body.action || 'sync';
     if (action === 'login' || action === 'enroll') return adminAction_(action, body);
+    if (action === 'rec') return recAction_(body);
     return syncAction_(body);
   } catch (err) {
     return json_({ ok: false, error: 'bad request' });
@@ -321,11 +324,74 @@ function syncAction_(body) {
     });
     if (wrows.length) wl.getRange(wl.getLastRow() + 1, 1, wrows.length, HEAD_WA.length).setValues(wrows);
   }
+  if (body.recOn !== undefined) c.getRange(rowIdx, 10).setValue(body.recOn ? 'ON' : 'OFF - choose recording folder in app');
   if (body.waAccess !== undefined) c.getRange(rowIdx, 8).setValue(body.waAccess ? 'ON' : 'OFF - ask caller to allow');
 
   // heartbeat: proves the app is installed and running on this caller's phone
   c.getRange(rowIdx, 13, 1, 3).setValues([[Date.now(), body.perm === false ? 'OFF' : 'OK', String(body.ver || '')]]);
   return json_({ ok: true, added: rows.length });
+}
+
+// ----- Call recordings: the phone's own recorder makes the file; the app uploads it here -----
+var REC_MIME = { m4a: 'audio/mp4', mp3: 'audio/mpeg', aac: 'audio/aac', amr: 'audio/amr', wav: 'audio/wav',
+  '3gp': 'audio/3gpp', ogg: 'audio/ogg', opus: 'audio/ogg', awb: 'audio/amr-wb', '3ga': 'audio/3gpp' };
+function recFolder_() {
+  var props = PropertiesService.getScriptProperties(), id = props.getProperty('REC_FOLDER');
+  if (id) { try { return DriveApp.getFolderById(id); } catch (e) { /* folder deleted: make a new one */ } }
+  var f = DriveApp.createFolder('Call Recordings (GCS Call Tracker)');
+  props.setProperty('REC_FOLDER', f.getId());
+  return f;
+}
+/** Menu item 8: run once so Google asks your permission to save recordings in your Drive. */
+function authorizeRecordings() {
+  var f = recFolder_();
+  SpreadsheetApp.getUi().alert('Done. Recordings will be saved in your Google Drive folder:\n' + f.getName() +
+    '\n\nOnly you can open them unless you share the folder.');
+}
+function recAction_(body) {
+  var token = String(body.token || '').trim();
+  var c = ss_().getSheetByName('Callers'), cv = c.getDataRange().getValues(), caller = '';
+  for (var i = 1; i < cv.length; i++) if (token && String(cv[i][3]).trim() === token) { caller = String(cv[i][0]); break; }
+  if (!caller) return json_({ ok: false, error: 'bad token' });
+  var mtime = Number(body.mtime), name = String(body.name || 'recording').replace(/[\\\/:*?"<>|]/g, '_');
+  if (!mtime || !body.data) return json_({ ok: false, error: 'empty' });
+
+  var rs = sheet_('Call Recordings', HEAD_REC), key = caller + '|' + mtime + '|' + name;
+  if (rs.getLastRow() > 1) {
+    var keys = rs.getRange(2, 10, rs.getLastRow() - 1, 1).getValues();
+    for (var k = 0; k < keys.length; k++) if (keys[k][0] === key) return json_({ ok: true, dup: true });
+  }
+
+  // find the call that ended just before the recording file was finished
+  var log = sheet_('Call Log', HEAD_LOG), last = log.getLastRow(), best = null, bestRow = 0, bestDiff = 1e12;
+  if (last > 1) {
+    var first = Math.max(2, last - 2999);
+    var v = log.getRange(first, 1, last - first + 1, 8).getValues();
+    for (var j = 0; j < v.length; j++) {
+      if (String(v[j][0]).trim() !== caller) continue;
+      var st = Number(v[j][7]), dur = Number(v[j][5]) || 0;
+      if (!st || dur <= 0) continue;
+      var end = st + dur * 1000;
+      if (mtime < st || mtime > end + 120000) continue;
+      var diff = Math.abs(mtime - end);
+      if (diff < bestDiff) { bestDiff = diff; best = v[j]; bestRow = first + j; }
+    }
+  }
+  var ext = (name.split('.').pop() || 'm4a').toLowerCase();
+  var when = best ? Number(best[7]) : mtime;
+  var num = best ? String(best[3]) : '';
+  var fname = caller + '_' + dayKey(when) + '_' + fmtTimeS(when).replace(/:/g, '') + (num ? '_' + num.replace(/[^0-9+]/g, '') : '') + '.' + ext;
+  var blob = Utilities.newBlob(Utilities.base64Decode(String(body.data)), REC_MIME[ext] || 'audio/mp4', fname);
+  var file = recFolder_().createFile(blob);
+  var url = file.getUrl();
+  var row = [caller, dayKey(when), fmtTimeS(when), num, best ? String(best[4]) : '', best ? Number(best[5]) : '',
+    '=HYPERLINK("' + url + '","Listen")', fname, best ? 'Yes' : 'No (could not match a call)', key, mtime];
+  rs.getRange(rs.getLastRow() + 1, 1, 1, HEAD_REC.length).setValues([row]);
+  if (best) {
+    if (!log.getRange(1, 9).getValue()) log.getRange(1, 9).setValue('Recording').setFontWeight('bold').setBackground('#d9ead3');
+    log.getRange(bestRow, 9).setFormula('=HYPERLINK("' + url + '","Listen")');
+  }
+  return json_({ ok: true, matched: !!best });
 }
 
 // ----- Admin login (ID + password are stored only as hashes in Script Properties) -----
@@ -806,5 +872,6 @@ function onOpen() {
     .addItem('5. Update Callers tab (shift & breaks)', 'updateCallersTab')
     .addItem('6. Set admin login (ID + password)', 'setAdminLogin')
     .addItem('7. Build / refresh Dashboard tab', 'buildDashboard')
+    .addItem('8. Allow call recordings (run once)', 'authorizeRecordings')
     .addToUi();
 }

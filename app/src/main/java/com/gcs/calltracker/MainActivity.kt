@@ -60,6 +60,15 @@ class MainActivity : Activity() {
         try { startActivity(i) } catch (e: Exception) { keepUnlocked = false }
     }
 
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == 77 && resultCode == RESULT_OK && data?.data != null) {
+            Recorder.setFolder(applicationContext, data.data!!)
+            Thread { Syncer.run(applicationContext) }.start()
+        }
+        render()
+    }
+
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         render()
@@ -222,7 +231,7 @@ class MainActivity : Activity() {
         val root = newRoot()
         root.addView(label("Call Tracker", 22f))
         root.addView(label("Connected as: ${prefs.getString("caller", "")}", 18f))
-        root.addView(label("Your manager can see your call time, number, direction and duration. Call audio and message text are never recorded. For WhatsApp only call time, duration and message counts are counted."))
+        root.addView(label("Your manager can see your call time, number, direction and duration. Message text is never read. Call audio is uploaded only if your manager has turned on call recording on this phone. For WhatsApp only call time, duration and message counts are counted."))
 
         val granted = checkSelfPermission(Manifest.permission.READ_CALL_LOG) == PackageManager.PERMISSION_GRANTED
         if (!granted) {
@@ -243,6 +252,23 @@ class MainActivity : Activity() {
             })
         } else {
             root.addView(label("WhatsApp tracking: ON (calls and incoming message counts only)."))
+        }
+
+        if (Recorder.isOn(this)) {
+            root.addView(label("Call recording upload: ON. Folder: ${Recorder.folderName(this)}. New recordings made by this phone's own call recorder are uploaded to the company Drive."))
+            root.addView(Button(this).apply {
+                text = "Stop uploading recordings"
+                setOnClickListener { Recorder.clear(applicationContext); render() }
+            })
+        } else {
+            root.addView(label("Call recording upload is OFF. First switch ON the phone's own auto call recording (Phone app > Settings > Call recording). Then tap the button and choose the folder where the phone saves call recordings, and tap \"Use this folder\"."))
+            root.addView(Button(this).apply {
+                text = "Choose call-recording folder"
+                setOnClickListener {
+                    keepUnlocked = true
+                    try { startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), 77) } catch (e: Exception) { keepUnlocked = false }
+                }
+            })
         }
 
         val status = label("Last result: " + prefs.getString("status", "nothing sent yet"))
