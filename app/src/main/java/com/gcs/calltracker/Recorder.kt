@@ -83,7 +83,8 @@ object Recorder {
         val newest = all.maxByOrNull { it.mtime }!!
         val last = prefs(ctx).getLong("recLast", 0L)
         val waiting = audio.count { it.mtime > last }
-        return "Folder '${folderName(ctx)}': ${all.size} files, ${audio.size} audio. Newest: ${newest.name} (${fmt.format(java.util.Date(newest.mtime))}). " +
+        val err = prefs(ctx).getString("recErr", "") ?: ""
+        return (if (err.isNotEmpty()) "LAST UPLOAD ERROR: $err\n\n" else "") + "Folder '${folderName(ctx)}': ${all.size} files, ${audio.size} audio. Newest: ${newest.name} (${fmt.format(java.util.Date(newest.mtime))}). " +
             "Waiting to upload: $waiting. (Only recordings made after the folder was chosen are uploaded.)"
     }
 
@@ -104,8 +105,10 @@ object Recorder {
             val bytes = try { ctx.contentResolver.openInputStream(r.uri)?.use { it.readBytes() } } catch (e: Exception) { null } ?: break
             val body = JSONObject().put("action", "rec").put("token", token).put("name", r.name).put("mtime", r.mtime)
                 .put("data", Base64.encodeToString(bytes, Base64.NO_WRAP)).toString()
-            val reply = Syncer.post(url, body) ?: break
-            if (!reply.contains("\"ok\":true")) break
+            val reply = Syncer.post(url, body)
+            if (reply == null) { p.edit().putString("recErr", "no internet or Sheet not reachable").apply(); break }
+            if (!reply.contains("\"ok\":true")) { p.edit().putString("recErr", "Sheet said: " + reply.take(150)).apply(); break }
+            p.edit().remove("recErr").apply()
             last = r.mtime
             sent++
             p.edit().putLong("recLast", last).apply()
