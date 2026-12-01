@@ -345,6 +345,10 @@ function recFolder_() {
 /** Menu item 8: run once so Google asks your permission to save recordings in your Drive. */
 function authorizeRecordings() {
   var f = recFolder_();
+  var log = sheet_('Call Log', HEAD_LOG);
+  log.getRange(1, 9).setValue('Recording').setFontWeight('bold').setBackground('#d9ead3');
+  log.setColumnWidth(9, 110);
+  sheet_('Call Recordings', HEAD_REC);
   SpreadsheetApp.getUi().alert('Done. Recordings will be saved in your Google Drive folder:\n' + f.getName() +
     '\n\nOnly you can open them unless you share the folder.');
 }
