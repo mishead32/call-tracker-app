@@ -23,6 +23,19 @@ jobs:
         with:
           gradle-version: 8.7
 
+      - name: Prepare fixed signing key (if secrets are set)
+        env:
+          KS_B64: ${{ secrets.KEYSTORE_B64 }}
+          KS_PASS_SECRET: ${{ secrets.KEYSTORE_PASS }}
+        run: |
+          if [ -n "$KS_B64" ] && [ -n "$KS_PASS_SECRET" ]; then
+            echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/ct.jks"
+            echo "KS_PATH=$RUNNER_TEMP/ct.jks" >> "$GITHUB_ENV"
+            echo "KS_PASS=$KS_PASS_SECRET" >> "$GITHUB_ENV"
+            echo "Using fixed signing key"
+          else
+            echo "No signing secrets set: using the default debug key"
+          fi
       - name: Build debug APK
         run: gradle assembleDebug --no-daemon
 
