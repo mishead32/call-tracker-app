@@ -35,7 +35,11 @@ class SyncService : Service() {
     private var pending = false
 
     private val observer = object : ContentObserver(handler) {
-        override fun onChange(selfChange: Boolean) { scheduleSync(20_000); handler.postDelayed({ scheduleSync(0) }, 90_000) }  // 2nd pass: the recorder finishes its file a little after the call
+        override fun onChange(selfChange: Boolean) {
+            scheduleSync(20_000)
+            // extra passes: the phone's recorder may finish saving its file a little after the call ends
+            for (d in longArrayOf(60_000, 120_000, 300_000)) handler.postDelayed({ scheduleSync(0) }, d)
+        }  // 2nd pass: the recorder finishes its file a little after the call
     }
 
     private val tick = object : Runnable {

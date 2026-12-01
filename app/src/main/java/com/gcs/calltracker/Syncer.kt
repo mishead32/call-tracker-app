@@ -20,7 +20,7 @@ import java.util.Locale
 object Syncer {
 
     private const val HOUR = 3600_000L
-    const val VERSION = "1.7"
+    const val VERSION = "1.8"
 
     @Synchronized
     fun run(ctx: Context): String {
