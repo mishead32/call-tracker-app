@@ -257,6 +257,16 @@ class MainActivity : Activity() {
         if (Recorder.isOn(this)) {
             root.addView(label("Call recording upload: ON. Folder: ${Recorder.folderName(this)}. New recordings made by this phone's own call recorder are uploaded to the company Drive."))
             root.addView(Button(this).apply {
+                text = "Test folder (what can the app see?)"
+                setOnClickListener {
+                    text = "Checking..."
+                    Thread {
+                        val r = Recorder.diagnose(applicationContext)
+                        runOnUiThread { text = "Test folder (what can the app see?)"; AlertDialog.Builder(this@MainActivity).setMessage(r).setPositiveButton("OK", null).show() }
+                    }.start()
+                }
+            })
+            root.addView(Button(this).apply {
                 text = "Stop uploading recordings"
                 setOnClickListener { Recorder.clear(applicationContext); render() }
             })

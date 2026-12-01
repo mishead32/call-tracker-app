@@ -46,7 +46,7 @@ object Recorder {
         prefs(ctx).edit().remove("recTree").remove("recName").apply()
     }
 
-    private fun list(ctx: Context, tree: Uri, docId: String, depth: Int, out: MutableList<Rec>) {
+    private fun list(ctx: Context, tree: Uri, docId: String, depth: Int, out: MutableList<Rec>, anyType: Boolean = false) {
         val kids = DocumentsContract.buildChildDocumentsUriUsingTree(tree, docId)
         ctx.contentResolver.query(
             kids,
@@ -63,12 +63,28 @@ object Recorder {
                 val size = c.getLong(3)
                 val mime = c.getString(4) ?: ""
                 if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
-                    if (depth < 3) list(ctx, tree, id, depth + 1, out)
-                } else if (name.substringAfterLast('.', "").lowercase() in EXT && mod > 0) {
+                    if (depth < 3) list(ctx, tree, id, depth + 1, out, anyType)
+                } else if (anyType || (name.substringAfterLast('.', "").lowercase() in EXT && mod > 0)) {
                     out.add(Rec(DocumentsContract.buildDocumentUriUsingTree(tree, id), name, mod, size))
                 }
             }
         }
+    }
+
+    /** Plain-words report of what the app can see in the chosen folder (for the Test folder button). */
+    fun diagnose(ctx: Context): String {
+        if (!isOn(ctx)) return "No folder chosen (or Android removed access). Tap Choose call-recording folder."
+        val tree = Uri.parse(prefs(ctx).getString("recTree", "") ?: return "No folder chosen.")
+        val all = ArrayList<Rec>()
+        try { list(ctx, tree, DocumentsContract.getTreeDocumentId(tree), 0, all, true) } catch (e: Exception) { return "Cannot read this folder: ${e.message}" }
+        if (all.isEmpty()) return "Folder '${folderName(ctx)}' is EMPTY. The phone is not saving recordings here. Check the phone's own call recorder: is auto-record ON, and which folder does it use?"
+        val audio = all.filter { it.name.substringAfterLast('.', "").lowercase() in EXT }
+        val fmt = java.text.SimpleDateFormat("dd MMM HH:mm", java.util.Locale.US)
+        val newest = all.maxByOrNull { it.mtime }!!
+        val last = prefs(ctx).getLong("recLast", 0L)
+        val waiting = audio.count { it.mtime > last }
+        return "Folder '${folderName(ctx)}': ${all.size} files, ${audio.size} audio. Newest: ${newest.name} (${fmt.format(java.util.Date(newest.mtime))}). " +
+            "Waiting to upload: $waiting. (Only recordings made after the folder was chosen are uploaded.)"
     }
 
     /** Uploads new recordings, oldest first. Returns how many were sent. Stops quietly on a network problem and retries next time. */
