@@ -628,7 +628,7 @@ function ensureDashboard_(force) {
     .filter(isActiveRow_).map(function (r) { return String(r[0]).trim(); }).filter(String).sort();
   var props = PropertiesService.getScriptProperties();
   var sh = ss_().getSheetByName('Dashboard');
-  var key = 'v6|' + callers.join('|');
+  var key = 'v7|' + callers.join('|');
   if (sh && !force && props.getProperty('DASH_KEY') === key && sh.getCharts().length === (callers.length ? DASH_CHARTS : 0)) return;
   buildDashboard_(callers);
   props.setProperty('DASH_KEY', key);
@@ -697,8 +697,76 @@ function buildDashboard_(callers) {
   sh.getRange('A4').setNumberFormat('0'); sh.getRange('D4').setNumberFormat('0%'); sh.getRange('E4').setNumberFormat('0');
   sh.setRowHeight(3, 54); sh.setRowHeight(4, 64);
 
-  // ===== heatmap: calls by hour of day (rows 39+) =====
-  var H0 = 7;
+  // ===== CALL OUTCOMES table (per caller, for the chosen dates) =====
+  // Every call is put in exactly ONE bucket, so: Total = Connected + Dialled-not-connected + Missed + Rejected.
+  var OC = 6, OT = OC + 2 + n, H0 = OT + 3;
+  sheet_('WhatsApp Log', HEAD_WA);                       // make sure this tab exists (WhatsApp calls are counted too)
+  var OC_HEAD = ['Caller', 'Total calls (Dialled + Received)', 'Connected calls', 'Dialled but not connected', 'Missed calls', 'Rejected calls',
+    'Connected % (of total)', 'Check (Total = the four columns)'];
+  var OC_NOTES = ['Telecaller name.',
+    'Every call in the chosen dates, SIM + WhatsApp: calls the caller dialled + calls that came in (answered, missed or rejected).',
+    'Calls that actually connected (talk time above 0 seconds): dialled calls that were picked up + incoming calls the caller answered.',
+    'Calls the caller dialled that were NOT connected: no answer, switched off, busy or cut by the customer (0 seconds).',
+    'Incoming calls the caller did not answer (also incoming calls that show 0 seconds, and any call type the phone marks as other).',
+    'Incoming calls the caller cut / declined.',
+    'Connected calls divided by Total calls.',
+    'Total is counted separately from the four columns. A tick means Total = Connected + Dialled but not connected + Missed + Rejected. On the TOTAL row it must also equal the Total calls card.'];
+  sh.getRange(OC, 1).setValue('CALL OUTCOMES  (Total = Connected + Dialled but not connected + Missed + Rejected)')
+    .setFontWeight('bold').setFontSize(16).setFontColor('#174ea6');
+  sh.getRange(OC + 1, 1, 1, OC_HEAD.length).setValues([OC_HEAD]).setNotes([OC_NOTES]).setFontWeight('bold').setFontSize(13)
+    .setFontColor('#ffffff').setBackground('#1a73e8').setHorizontalAlignment('center').setWrap(true).setVerticalAlignment('middle');
+  sh.setRowHeight(OC + 1, 64);
+  if (n) {
+    var LA = LOG + '$A$2:$A$20000', LE = LOG + '$E$2:$E$20000', LF = LOG + '$F$2:$F$20000', LH = LOG + '$H$2:$H$20000';
+    var WL = "'WhatsApp Log'!", WA2 = WL + '$A$2:$A$20000', WD = WL + '$D$2:$D$20000', WF = WL + '$F$2:$F$20000', WI = WL + '$I$2:$I$20000';
+    var WMADE = '(' + WD + '="' + WA_TYPE.CALL_OUT + '")', WRECV = '(' + WD + '="' + WA_TYPE.CALL_IN + '")', WMISS = '(' + WD + '="' + WA_TYPE.MISSED + '")';
+    var of = [], onames = [];
+    for (var oi = 0; oi < n; oi++) {
+      var r = OC + 2 + oi;
+      var sb = '(' + LA + '=$A' + r + ')*(' + LH + '>=$AK$1)*(' + LH + '<$AK$2)';
+      var wb = '(' + WA2 + '=$A' + r + ')*(' + WI + '>=$AK$1)*(' + WI + '<$AK$2)';
+      var OUT = '(' + LE + '="OUTGOING")', INC = '(' + LE + '="INCOMING")', MIS = '(' + LE + '="MISSED")', REJ = '(' + LE + '="REJECTED")';
+      of.push([
+        '=SUMPRODUCT(' + sb + ')+SUMPRODUCT(' + wb + '*(' + WMADE + '+' + WRECV + '+' + WMISS + '))',
+        '=SUMPRODUCT(' + sb + '*(' + OUT + '+' + INC + ')*(' + LF + '>0))+SUMPRODUCT(' + wb + '*(' + WMADE + '+' + WRECV + ')*(' + WF + '>0))',
+        '=SUMPRODUCT(' + sb + '*' + OUT + '*(' + LF + '<=0))+SUMPRODUCT(' + wb + '*' + WMADE + '*(' + WF + '<=0))',
+        '=SUMPRODUCT(' + sb + '*(' + MIS + '+' + INC + '*(' + LF + '<=0)+(1-' + OUT + ')*(1-' + INC + ')*(1-' + MIS + ')*(1-' + REJ + ')))' +
+          '+SUMPRODUCT(' + wb + '*(' + WMISS + '+' + WRECV + '*(' + WF + '<=0)))',
+        '=SUMPRODUCT(' + sb + '*' + REJ + ')',
+        '=IFERROR(C' + r + '/B' + r + ',0)',
+        '=IF(B' + r + '=C' + r + '+D' + r + '+E' + r + '+F' + r + ',"✓ matches","✗ CHECK")'
+      ]);
+      onames.push([callers[oi]]);
+    }
+    sh.getRange(OC + 2, 1, n, 1).setValues(onames).setFontWeight('bold');
+    sh.getRange(OC + 2, 2, n, 7).setFormulas(of);
+    var tf2 = [];
+    ['B', 'C', 'D', 'E', 'F'].forEach(function (L) { tf2.push('=SUM(' + L + (OC + 2) + ':' + L + (OT - 1) + ')'); });
+    tf2.push('=IFERROR(C' + OT + '/B' + OT + ',0)');
+    tf2.push('=IF(AND(B' + OT + '=C' + OT + '+D' + OT + '+E' + OT + '+F' + OT + ',B' + OT + '=$A$4),"✓ matches","✗ CHECK")');
+    sh.getRange(OT, 1).setValue('TOTAL (all callers)');
+    sh.getRange(OT, 2, 1, 7).setFormulas([tf2]);
+    sh.getRange(OC + 2, 1, n + 1, 8).setFontSize(14).setHorizontalAlignment('center').setVerticalAlignment('middle')
+      .setBorder(true, true, true, true, true, true, '#dadce0', SpreadsheetApp.BorderStyle.SOLID);
+    sh.getRange(OC + 2, 1, n, 1).setHorizontalAlignment('left');
+    sh.getRange(OT, 1, 1, 8).setFontWeight('bold').setBackground('#d2e3fc');
+    sh.getRange(OC + 2, 2, n + 1, 5).setNumberFormat('0');
+    sh.getRange(OC + 2, 7, n + 1, 1).setNumberFormat('0%');
+    sh.getRange(OC + 2, 3, n + 1, 1).setFontColor('#188038').setFontWeight('bold');
+    sh.getRange(OC + 2, 4, n + 1, 1).setFontColor('#b06000').setFontWeight('bold');
+    sh.getRange(OC + 2, 5, n + 1, 2).setFontColor('#d93025').setFontWeight('bold');
+    sh.setRowHeights(OC + 2, n + 1, 38);
+  }
+  // four extra cards next to the first five, tied to the TOTAL row of this table
+  sh.getRange('F3:I3').setValues([['Connected calls', 'Dialled but not connected', 'Missed calls', 'Rejected calls']])
+    .setFontWeight('bold').setFontSize(13).setFontColor('#ffffff').setBackground('#188038').setHorizontalAlignment('center').setWrap(true).setVerticalAlignment('middle');
+  sh.getRange('F4:I4').setFormulas([n ? ['=C' + OT, '=D' + OT, '=E' + OT, '=F' + OT] : [0, 0, 0, 0]])
+    .setFontSize(26).setFontWeight('bold').setHorizontalAlignment('center').setVerticalAlignment('middle')
+    .setBackground('#e6f4ea').setFontColor('#137333').setNumberFormat('0')
+    .setBorder(true, true, true, true, true, true, '#ceead6', SpreadsheetApp.BorderStyle.SOLID);
+
+  // ===== heatmap: calls by hour of day =====
+
   sh.getRange(H0, 1).setValue('TIME-WISE CALLS  (calls per hour of the day for each caller; darker green = more calls, white = none)')
     .setFontWeight('bold').setFontSize(16).setFontColor('#174ea6');
   var hh = ['Caller']; for (var h = 0; h < HEAT_HOURS; h++) hh.push(hourLabel_(HEAT_FIRST_HOUR + h)); hh.push('Other hours (before ' + hourLabel_(HEAT_FIRST_HOUR) + ' / after ' + hourLabel_(HEAT_FIRST_HOUR + HEAT_HOURS) + ')'); hh.push('Total');
