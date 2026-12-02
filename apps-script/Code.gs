@@ -124,7 +124,12 @@ function computeDay(calls, key, nowMs, shift) {
   kept.forEach(function (g) { idleMs += g; if (g > longest) longest = g; });
 
   var out = 0, inc = 0, missed = 0, outside = 0, first = null, last = null;
+  var con = 0, dnc = 0, mis2 = 0, rej = 0;      // outcome buckets: every call lands in exactly one
   calls.forEach(function (c) {
+    if (c.type === 'OUTGOING') { if (c.dur > 0) con++; else dnc++; }
+    else if (c.type === 'INCOMING') { if (c.dur > 0) con++; else mis2++; }
+    else if (c.type === 'REJECTED') rej++;
+    else mis2++;                                    // MISSED / other
     if (c.type === 'OUTGOING') out++;
     else if (c.type === 'INCOMING') inc++;
     else missed++;                                  // MISSED / REJECTED
@@ -134,7 +139,7 @@ function computeDay(calls, key, nowMs, shift) {
     if (last === null || end > last) last = end;
   });
   return {
-    total: calls.length, out: out, inc: inc, missed: missed, outside: outside,
+    total: calls.length, out: out, inc: inc, missed: missed, outside: outside, con: con, dnc: dnc, mis2: mis2, rej: rej,
     first: first, last: last,
     workMs: workMs, breakMs: breakMs, talkMs: talkMs, idleMs: idleMs, gaps: kept.length, longestMs: longest
   };
@@ -171,15 +176,18 @@ var HEAD_WA_DAY = ['Date', 'Caller', 'WhatsApp calls made', 'WhatsApp calls rece
   'WhatsApp talk time (approx.)', 'WhatsApp messages received (approx.)'];
 var WA_TYPE = { CALL_OUT: 'Call made', CALL_IN: 'Call received', MISSED: 'Missed call', MSG_IN: 'Message received' };
 var HEAD_SUM = ['Date', 'Caller', 'Company', 'Shift timing',
-  'Total calls (SIM + WhatsApp)', 'Outgoing calls', 'Dialled but not answered', 'Incoming calls', 'Missed / Rejected calls', 'Calls outside shift timing',
+  'Total calls (Dialled + Received)', 'Connected calls', 'Dialled but not connected', 'Missed calls', 'Rejected calls', 'Calls outside shift timing',
   'Calls per working hour', 'Working time (excl. breaks)', 'Total talk time on calls (SIM + WhatsApp)', 'Productivity %',
   'Total idle time (10+ min gaps with no call)', 'No. of times idle (10+ min gap)', 'Longest single idle gap',
   'First call', 'Last call ended'];
 var NOTES_SUM = [
   'Day of the calls.', 'Telecaller name (Callers tab).', 'Company / vertical (Callers tab).',
   'Shift start to shift end for this caller (set in the Callers tab).',
-  'All calls that day: normal SIM calls + WhatsApp calls (made, received and missed).', 'Calls the caller dialled.', 'Calls the caller dialled that were not connected (rang with no answer, switched off, or cut by the customer). These are inside Outgoing calls too, with 0 seconds of talk time.', 'Calls the caller received and answered.',
-  'Calls that rang but were not answered, or were declined.',
+  'Every call that day, SIM + WhatsApp: calls the caller dialled + calls that came in (answered, missed or rejected). Total = Connected + Dialled but not connected + Missed + Rejected.',
+  'Calls that actually connected (talk time above 0 seconds): dialled calls that were picked up + incoming calls the caller answered.',
+  'Calls the caller dialled that were NOT connected: no answer, switched off, busy or cut by the customer (0 seconds).',
+  'Incoming calls the caller did not answer (also incoming calls that show 0 seconds, and any call type the phone marks as other).',
+  'Incoming calls the caller cut / declined.',
   'Calls that started before the shift start or after the shift end.',
   'Calls made inside working time divided by working hours.',
   'Shift length minus the total break time (lunch + tea). Today: only up to the current time, with the break counted in proportion.',
@@ -553,10 +561,9 @@ function rebuildSummary() {
       var name = String(cr[0]).trim(), shift = shiftFromRow(cr);
       var gl = groups[d + '|' + name] || [];
       var x = computeDay(gl, d, now, shift);
-      var notAns = gl.filter(function (c) { return c.type === 'OUTGOING' && !(c.dur > 0); }).length;
       var hrs = x.workMs / 3600000;
       out.push([prettyDay(d), name, cr[2], shift.start + ' to ' + shift.end + ' (break ' + fmtHMS(shift.breakMin * 60000).slice(0, 5) + ')',
-        x.total, x.out, notAns, x.inc, x.missed, x.outside,
+        x.total, x.con, x.dnc, x.mis2, x.rej, x.outside,
         hrs ? Math.round(10 * (x.total - x.outside) / hrs) / 10 : 0,
         fmtHMS(x.workMs), fmtHMS(x.talkMs), x.workMs ? x.talkMs / x.workMs : '',
         fmtHMS(x.idleMs), x.gaps, fmtHMS(x.longestMs),
@@ -607,15 +614,15 @@ function rebuildSummary() {
 
 // ---------- DASHBOARD TAB (pick dates in A1 and B1) ----------
 var DASH_CHARTS = 1;   // one chart only: calls by hour of the day
-var DASH_HEAD = ['Date', 'Caller name', 'Company', 'Shift timing', 'Total calls (SIM + WhatsApp)', 'Outgoing calls', 'Dialled but not answered',
-  'Incoming calls', 'Missed / Rejected calls', 'Total talk time on calls (SIM + WhatsApp)', 'Total idle time (10+ min gaps with no call)',
+var DASH_HEAD = ['Date', 'Caller name', 'Company', 'Shift timing', 'Total calls (Dialled + Received)', 'Connected calls', 'Dialled but not connected',
+  'Missed calls', 'Rejected calls', 'Total talk time on calls (SIM + WhatsApp)', 'Total idle time (10+ min gaps with no call)',
   'No. of times idle (10+ min gap)', 'Longest single idle gap', 'First call', 'Last call ended'];
 var DASH_NOTES = ['Day of the calls.', 'Telecaller name.', 'Company / vertical.', 'Shift start to end, and the total break that is deducted.',
-  'Every call that day, SIM and WhatsApp: calls the caller made + calls the caller received + missed/rejected calls.',
-  'Calls the caller dialled to customers (includes calls that were not picked up).',
-  'Calls the caller dialled that were NOT connected: no answer, switched off or cut by the customer. Already counted inside Outgoing calls.',
-  'Calls from customers that the caller picked up.',
-  'Missed = a customer called and the caller did not pick up. Rejected = a customer called and the caller cut the call. (A call the caller dialled that nobody answered is counted under Outgoing.)',
+  'Every call that day, SIM + WhatsApp: calls the caller dialled + calls that came in (answered, missed or rejected). Total = Connected + Dialled but not connected + Missed + Rejected.',
+  'Calls that actually connected (talk time above 0 seconds): dialled calls that were picked up + incoming calls the caller answered.',
+  'Calls the caller dialled that were NOT connected: no answer, switched off, busy or cut by the customer (0 seconds).',
+  'Incoming calls the caller did not answer (also incoming calls that show 0 seconds, and any call type the phone marks as other).',
+  'Incoming calls the caller cut / declined.',
   'Total time spent talking on connected calls (hh:mm:ss).',
   'Add up every gap of 10+ minutes with no call. Break time is taken out of the longest gaps first.',
   'How many separate times the caller sat idle for 10+ minutes.',
@@ -628,7 +635,7 @@ function ensureDashboard_(force) {
     .filter(isActiveRow_).map(function (r) { return String(r[0]).trim(); }).filter(String).sort();
   var props = PropertiesService.getScriptProperties();
   var sh = ss_().getSheetByName('Dashboard');
-  var key = 'v7|' + callers.join('|');
+  var key = 'v8|' + callers.join('|');
   if (sh && !force && props.getProperty('DASH_KEY') === key && sh.getCharts().length === (callers.length ? DASH_CHARTS : 0)) return;
   buildDashboard_(callers);
   props.setProperty('DASH_KEY', key);
