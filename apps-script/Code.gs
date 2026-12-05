@@ -568,7 +568,8 @@ function rebuildSummary() {
         fmtHMS(x.workMs), fmtHMS(x.talkMs), x.workMs ? x.talkMs / x.workMs : '',
         fmtHMS(x.idleMs), x.gaps, fmtHMS(x.longestMs),
         x.first ? fmtTimeS(x.first) : '-', x.last ? fmtTimeS(x.last) : '-']);
-      helper.push([serialDate(d), Math.round(x.talkMs / 1000), Math.round(x.idleMs / 1000), Math.round(x.workMs / 1000), Math.round(x.longestMs / 1000)]);
+      helper.push([serialDate(d), Math.round(x.talkMs / 1000), Math.round(x.idleMs / 1000), Math.round(x.workMs / 1000), Math.round(x.longestMs / 1000),
+        x.first ? Math.round(((x.first + IST) % 86400000) / 1000) : '', x.last ? Math.round(((x.last + IST) % 86400000) / 1000) : '']);
       bg.push(HEAD_SUM.map(function () { return band % 2 ? '#f3f3f3' : '#ffffff'; }));
     });
     band++;
@@ -587,10 +588,11 @@ function rebuildSummary() {
   if (!out.length) return;
 
   var body = sum.getRange(2, 1, out.length, n);
-  sum.getRange(1, 20, 1, 5).setValues([['(helper) date', '(helper) talk sec', '(helper) idle sec', '(helper) work sec', '(helper) longest idle sec']]);
-  sum.getRange(2, 20, out.length, 5).setValues(helper);
+  if (sum.getMaxColumns() < 26) sum.insertColumnsAfter(sum.getMaxColumns(), 26 - sum.getMaxColumns());
+  sum.getRange(1, 20, 1, 7).setValues([['(helper) date', '(helper) talk sec', '(helper) idle sec', '(helper) work sec', '(helper) longest idle sec', '(helper) first call sec', '(helper) last call end sec']]);
+  sum.getRange(2, 20, out.length, 7).setValues(helper);
   sum.getRange(2, 20, out.length, 1).setNumberFormat('dd/mm/yyyy');
-  sum.hideColumns(20, 5);
+  sum.hideColumns(20, 7);
   [1, 2, 3, 4, 12, 13, 15, 17, 18, 19].forEach(function (c) { sum.getRange(2, c, out.length, 1).setNumberFormat('@'); });
   body.setValues(out);
   body.setBackgrounds(bg).setVerticalAlignment('middle');
@@ -635,7 +637,7 @@ function ensureDashboard_(force) {
     .filter(isActiveRow_).map(function (r) { return String(r[0]).trim(); }).filter(String).sort();
   var props = PropertiesService.getScriptProperties();
   var sh = ss_().getSheetByName('Dashboard');
-  var key = 'v8|' + callers.join('|');
+  var key = 'v9|' + callers.join('|');
   if (sh && !force && props.getProperty('DASH_KEY') === key && sh.getCharts().length === (callers.length ? DASH_CHARTS : 0)) return;
   buildDashboard_(callers);
   props.setProperty('DASH_KEY', key);
@@ -696,8 +698,10 @@ function buildDashboard_(callers) {
     .setFontWeight('bold').setFontSize(13).setFontColor('#ffffff').setBackground('#1a73e8').setHorizontalAlignment('center').setWrap(true).setVerticalAlignment('middle');
   sh.getRange('A4').setFormula('=SUMIFS(' + rng('E') + ',' + between + ')');
   sh.getRange('B4').setFormula('=TEXT(SUMIFS(' + rng('U') + ',' + between + ')/86400,"[h]:mm:ss")');
-  sh.getRange('C4').setFormula('=TEXT(SUMIFS(' + rng('V') + ',' + between + ')/86400,"[h]:mm:ss")');
-  sh.getRange('D4').setFormula('=IFERROR(SUMIFS(' + rng('U') + ',' + between + ')/SUMIFS(' + rng('W') + ',' + between + '),0)');
+  var bw = between + ',' + rng('E') + ',">0"';              // only days on which the caller had at least one call
+  sh.getRange('C4').setFormula('=TEXT(SUMIFS(' + rng('V') + ',' + bw + ')/86400,"[h]:mm:ss")');
+  sh.getRange('D4').setFormula('=IFERROR(SUMIFS(' + rng('U') + ',' + between + ')/SUMIFS(' + rng('W') + ',' + bw + '),0)');
+  sh.getRange('C3:D3').setNotes([['Idle time on the days the caller had at least one call (off days with no calls are not counted).', 'Talk time divided by working time, on the days the caller had at least one call.']]);
   sh.getRange('E4').setFormula('=$AI$2-$AI$1+1');
   sh.getRange('A4:E4').setFontSize(26).setFontWeight('bold').setHorizontalAlignment('center').setVerticalAlignment('middle')
     .setBackground('#e8f0fe').setFontColor('#174ea6').setBorder(true, true, true, true, true, true, '#c6dafc', SpreadsheetApp.BorderStyle.SOLID);
@@ -826,9 +830,84 @@ function buildDashboard_(callers) {
   if (n) sh.getRange(H0 + 2, 41, HEAT_HOURS, n).setNumberFormat('0');   // plain numbers (not dates) so the chart axis shows 0, 5, 10...
   sh.setColumnWidth(40, 70);
 
-  // ===== detailed table =====
-  var T = H0 + 2 + n + 3 + 34;   // 34 rows of room for the big hourly chart
-  sh.getRange(T - 1, 1).setValue('DETAILED REPORT').setFontWeight('bold').setFontSize(16).setFontColor('#174ea6');
+  // ===== PERIOD REPORTS (whole selected period, per caller): TOTAL and DAILY AVERAGE =====
+  var P1 = H0 + 2 + n + 3 + 33;                        // title row of the TOTAL table (room above for the big hourly chart)
+  var P2 = P1 + n + 5;                                 // title row of the AVERAGE table
+  var DT = P2 + n + 5;                                 // title row of the day-wise detail
+  var T = DT + 1;                                      // header row of the day-wise detail
+  var PH = ['Caller name', 'Company', 'Days with calls', 'Total calls (Dialled + Received)', 'Connected calls', 'Dialled but not connected', 'Missed calls',
+    'Rejected calls', 'Calls outside shift timing', 'Calls per working hour', 'Working time (excl. breaks)', 'Total talk time on calls', 'Productivity %',
+    'Total idle time (10+ min gaps with no call)', 'No. of times idle (10+ min gap)', 'Longest single idle gap', 'Average first call', 'Average last call ended'];
+  var PH_AVG = ['Caller name', 'Company', 'Days with calls', 'Avg calls per day', 'Avg connected per day', 'Avg dialled but not connected per day', 'Avg missed per day',
+    'Avg rejected per day', 'Avg calls outside shift per day', 'Calls per working hour', 'Avg working time per day', 'Avg talk time per day', 'Productivity %',
+    'Avg idle time per day', 'Avg no. of times idle per day', 'Avg longest idle gap per day', 'Average first call', 'Average last call ended'];
+  var PN = 'Only days on which the caller had at least one call are counted, so off days (Sundays, leave, phone off) do not pull the numbers down.';
+  var PH_NOTES = ['Telecaller name.', 'Company / vertical.', 'Number of days in the chosen dates on which the caller had at least one call. ' + PN,
+    'Sum of all calls in the chosen dates (SIM + WhatsApp): dialled + received. Total = Connected + Dialled but not connected + Missed + Rejected.',
+    'Calls that connected (talk time above 0 seconds).', 'Calls the caller dialled that were not picked up.', 'Incoming calls the caller did not answer.',
+    'Incoming calls the caller cut / declined.', 'Calls that started before the shift start or after the shift end.',
+    'Calls made inside working time divided by total working hours.', 'Total working time (shift minus breaks) over the counted days.',
+    'Total time spent talking on calls.', 'Total talk time divided by total working time.',
+    'Total of all idle gaps of 10+ minutes over the counted days.', 'Total number of separate 10+ minute idle gaps.',
+    'The biggest single gap with no call in the whole period.', 'Average time of the first call of the day.', 'Average time the last call of the day ended.'];
+  var PA_NOTES = PH_NOTES.slice(); PA_NOTES[3] = 'Average calls per counted day (total calls divided by days with calls).';
+  PA_NOTES[4] = 'Average connected calls per day.'; PA_NOTES[5] = 'Average dialled-but-not-connected calls per day.'; PA_NOTES[6] = 'Average missed calls per day.';
+  PA_NOTES[7] = 'Average rejected calls per day.'; PA_NOTES[8] = 'Average calls outside shift timing per day.'; PA_NOTES[10] = 'Average working time per counted day.';
+  PA_NOTES[11] = 'Average talk time per counted day.'; PA_NOTES[13] = 'Average idle time per counted day.'; PA_NOTES[14] = 'Average number of 10+ minute idle gaps per day.';
+  PA_NOTES[15] = 'Average of each day\'s longest idle gap.';
+  var PCOLS = PH.length;
+  var dateTxt = '"  |  "&TEXT($AI$1,"dd/mm/yyyy")&IF($AI$2<>$AI$1," to "&TEXT($AI$2,"dd/mm/yyyy"),"")';
+  function hms_(x) { return 'TEXT((' + x + ')/86400,"[h]:mm:ss")'; }
+  function periodRow_(who, avg, name, rowNo) {          // who: '$A<row>' for a caller, '' for all callers
+    var crit = (who ? rng('B') + ',' + who + ',' : '') + rng('T') + ',">="&$AI$1,' + rng('T') + ',"<="&$AI$2,' + rng('E') + ',">0"';
+    function S(c) { return 'SUMIFS(' + rng(c) + ',' + crit + ')'; }
+    var D = 'COUNTIFS(' + crit + ')';
+    function V(c) { return avg ? 'IFERROR(' + S(c) + '/' + D + ',0)' : S(c); }
+    function T2(c) { return '=' + hms_(avg ? 'IFERROR(' + S(c) + '/' + D + ',0)' : S(c)); }
+    function AT(c) { return '=IFERROR(TEXT(AVERAGEIFS(' + rng(c) + ',' + crit + ')/86400,"hh:mm:ss"),"-")'; }
+    return [name, who ? '=IFERROR(INDEX(Callers!$C$2:$C$200,MATCH(' + who + ',Callers!$A$2:$A$200,0)),"")' : '',
+      '=' + D, '=' + V('E'), '=' + V('F'), '=' + V('G'), '=' + V('H'), '=' + V('I'), '=' + V('J'),
+      '=IFERROR((' + S('E') + '-' + S('J') + ')/(' + S('W') + '/3600),0)',
+      T2('W'), T2('U'), '=IFERROR(' + S('U') + '/' + S('W') + ',0)', T2('V'), '=' + V('P'),
+      avg ? '=' + hms_('IFERROR(AVERAGEIFS(' + rng('X') + ',' + crit + '),0)') : '=' + hms_('MAXIFS(' + rng('X') + ',' + crit + ')'),
+      AT('Y'), AT('Z')];
+  }
+  function periodTable_(titleRow, titleFormula, head, notes, avg) {
+    sh.getRange(titleRow, 1).setFormula(titleFormula).setFontWeight('bold').setFontSize(16).setFontColor('#174ea6');
+    sh.getRange(titleRow + 1, 1, 1, PCOLS).setValues([head]).setNotes([notes]).setFontWeight('bold').setFontSize(13).setFontColor('#ffffff')
+      .setBackground('#1a73e8').setWrap(true).setHorizontalAlignment('center').setVerticalAlignment('middle');
+    sh.setRowHeight(titleRow + 1, 80);
+    var rows = [];
+    for (var i = 0; i < n; i++) rows.push(periodRow_('$A' + (titleRow + 2 + i), avg, callers[i], titleRow + 2 + i));
+    rows.push(periodRow_('', avg, 'ALL CALLERS', titleRow + 2 + n));
+    var first = titleRow + 2, cnt = n + 1;
+    var body = sh.getRange(first, 1, cnt, PCOLS);
+    body.setFontSize(14).setHorizontalAlignment('center').setVerticalAlignment('middle')
+      .setBorder(true, true, true, true, true, true, '#dadce0', SpreadsheetApp.BorderStyle.SOLID);
+    sh.getRange(first, 1, n, 1).setValues(callers.map(function (c) { return [c]; }));
+    sh.getRange(first, 2, cnt, PCOLS - 1).setFormulas(rows.map(function (r) { return r.slice(1); }));
+    sh.getRange(first + n, 1).setValue('ALL CALLERS');
+    sh.getRange(first, 1, cnt, 1).setFontWeight('bold').setHorizontalAlignment('left');
+    sh.getRange(first + n, 1, 1, PCOLS).setFontWeight('bold').setBackground('#d2e3fc');
+    sh.getRange(first, 3, cnt, 1).setNumberFormat('0');
+    sh.getRange(first, 4, cnt, 6).setNumberFormat(avg ? '0.0' : '0');
+    sh.getRange(first, 10, cnt, 1).setNumberFormat('0.0');
+    sh.getRange(first, 13, cnt, 1).setNumberFormat('0%');
+    sh.getRange(first, 15, cnt, 1).setNumberFormat(avg ? '0.0' : '0');
+    sh.getRange(first, 5, cnt, 1).setFontColor('#188038');
+    sh.getRange(first, 6, cnt, 1).setFontColor('#b06000');
+    sh.getRange(first, 7, cnt, 2).setFontColor('#d93025');
+    sh.setRowHeights(first, cnt, 38);
+    return sh.getRange(first, 13, cnt, 1);
+  }
+  var prodRanges = [];
+  if (n) {
+    prodRanges.push(periodTable_(P1, '="PERIOD REPORT - TOTAL FOR THE SELECTED DATES"&' + dateTxt, PH, PH_NOTES, false));
+    prodRanges.push(periodTable_(P2, '="PERIOD REPORT - DAILY AVERAGE (per day on which the caller had calls)"&' + dateTxt, PH_AVG, PA_NOTES, true));
+  }
+
+  // ===== day-wise detail (one row per day per caller) =====
+  sh.getRange(DT, 1).setValue('DAY-WISE DETAIL  (each day separately)').setFontWeight('bold').setFontSize(16).setFontColor('#174ea6');
   sh.getRange(T, 1, 1, DASH_HEAD.length).setValues([DASH_HEAD]).setFontWeight('bold').setFontSize(13).setFontColor('#ffffff').setBackground('#1a73e8')
     .setWrap(true).setHorizontalAlignment('center').setVerticalAlignment('middle');
   sh.getRange(T, 1, 1, DASH_HEAD.length).setNotes([DASH_NOTES]);
@@ -838,9 +917,8 @@ function buildDashboard_(callers) {
   sh.getRange(T + 1, 1, 400, DASH_HEAD.length).setHorizontalAlignment('center').setVerticalAlignment('middle').setFontSize(13);
   sh.setRowHeights(T + 1, 400, 34);
   sh.getRange(T + 1, 1, 400, 2).setFontWeight('bold');
-  var widths = [160, 130, 120, 190, 130, 115, 135, 115, 135, 135, 160, 190, 145, 125, 135];
+  var widths = [160, 130, 120, 190, 140, 140, 135, 125, 140, 140, 160, 190, 145, 150, 140, 150, 140, 140];
   widths.forEach(function (w, i) { sh.setColumnWidth(i + 1, w); });
-  sh.setColumnWidth(16, 30);
   sh.hideColumns(34, 4);
 
   var rules = [
@@ -852,6 +930,10 @@ function buildDashboard_(callers) {
       .setGradientMinpoint('#ffffff').setGradientMaxpoint('#34a853')
       .setRanges([sh.getRange(H0 + 2, 2, n, HEAT_HOURS)]).build());
   }
+  prodRanges.forEach(function (pr) {
+    rules.push(SpreadsheetApp.newConditionalFormatRule().whenNumberGreaterThanOrEqualTo(CFG.PROD_GOOD).setBackground('#d9ead3').setFontColor('#274e13').setRanges([pr]).build());
+    rules.push(SpreadsheetApp.newConditionalFormatRule().whenNumberLessThan(CFG.PROD_LOW).setBackground('#f4cccc').setFontColor('#990000').setRanges([pr]).build());
+  });
   sh.setConditionalFormatRules(rules);
 
   if (n) {
